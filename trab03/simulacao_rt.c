@@ -8,6 +8,7 @@
 #include <string.h>
 #include <sys/mman.h>
 #include <sched.h>
+#include <sys/utsname.h>
 
 // ==========================================
 // Definições e Constantes
@@ -59,7 +60,11 @@ typedef struct {
     long long exec_times_ctrl[MAX_STATS];
     long long exec_times_ref[MAX_STATS];
     long long exec_times_log[MAX_STATS];
-    int stats_count;
+    int count_robot;
+    int count_lin;
+    int count_ctrl;
+    int count_ref;
+    int count_log;
 } SharedData;
 
 // ==========================================
@@ -75,6 +80,34 @@ long long get_time_ns(struct timespec *start) {
     struct timespec now;
     clock_gettime(CLOCK_MONOTONIC, &now);
     return (now.tv_sec - start->tv_sec) * 1000000000LL + (now.tv_nsec - start->tv_nsec);
+}
+
+void write_statistics(FILE *fp, const char *label, const double *values,
+                      int count, const char *unit) {
+    if (count <= 0) {
+        fprintf(fp, "%s: sem amostras\n", label);
+        return;
+    }
+
+    double mean = 0.0;
+    double sum_squared_diff = 0.0;
+    double min = values[0];
+    double max = values[0];
+
+    for (int i = 0; i < count; i++) {
+        double delta = values[i] - mean;
+        mean += delta / (i + 1);
+        sum_squared_diff += delta * (values[i] - mean);
+        if (values[i] < min) min = values[i];
+        if (values[i] > max) max = values[i];
+    }
+
+    double variance = sum_squared_diff / count;
+    fprintf(fp,
+            "%s: n=%d, media=%.6f %s, variancia=%.6f %s^2, "
+            "desvio_padrao=%.6f %s, minimo=%.6f %s, maximo=%.6f %s\n",
+            label, count, mean, unit, variance, unit, sqrt(variance), unit,
+            min, unit, max, unit);
 }
 
 void add_ns(struct timespec *t, long ns) {
@@ -121,6 +154,7 @@ void* thread_robot(void* arg) {
         add_ns(&next, P_ROBOT);
         clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &next, NULL);
     }
+    data->count_robot = idx;
     return NULL;
 }
 
@@ -151,6 +185,7 @@ void* thread_linearization(void* arg) {
         add_ns(&next, P_LIN);
         clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &next, NULL);
     }
+    data->count_lin = idx;
     return NULL;
 }
 
@@ -184,6 +219,7 @@ void* thread_control(void* arg) {
         add_ns(&next, P_CTRL);
         clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &next, NULL);
     }
+    data->count_ctrl = idx;
     return NULL;
 }
 
@@ -249,6 +285,7 @@ void* thread_reference(void* arg) {
         add_ns(&next, P_REF);
         clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &next, NULL);
     }
+    data->count_ref = idx;
     return NULL;
 }
 
@@ -287,6 +324,7 @@ void* thread_logger(void* arg) {
         add_ns(&next, P_LOG);
         clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &next, NULL);
     }
+    data->count_log = idx;
     return NULL;
 }
 
@@ -295,13 +333,13 @@ void* thread_logger(void* arg) {
 // ==========================================
 int main(int argc, char *argv[]) {
     if (argc > 2) {
-        fprintf(stderr, "Uso: %s [arquivo.csv]\n", argv[0]);
+        fprintf(stderr, "Uso: %s [arquivo.txt]\n", argv[0]);
         return EXIT_FAILURE;
     }
-    const char *output_path = argc == 2 ? argv[1] : "dados_simulacao.csv";
+    const char *output_path = argc == 2 ? argv[1] : "dados_simulacao.txt";
 
-    // 1. Bloqueio de Memória (Evita page faults no RT)
-    if (mlockall(MCL_CURRENT | MCL_FUTURE) == -1) {
+    // Bloqueia paginas atuais sem impedir a alocacao das pilhas das threads.
+    if (mlockall(MCL_CURRENT) == -1) {
         perror("Aviso: mlockall falhou. Rode como root para maior estabilidade RT");
     }
 
@@ -321,50 +359,99 @@ int main(int argc, char *argv[]) {
     clock_gettime(CLOCK_MONOTONIC, &data.start_time);
 
     // 3. Criando Threads
-    pthread_t t_robot, t_lin, t_ctrl, t_mx, t_my, t_ref, t_log;
-    
-    pthread_create(&t_robot, NULL, thread_robot, &data);
-    pthread_create(&t_lin, NULL, thread_linearization, &data);
-    pthread_create(&t_ctrl, NULL, thread_control, &data);
-    pthread_create(&t_mx, NULL, thread_ref_model_x, &data);
-    pthread_create(&t_my, NULL, thread_ref_model_y, &data);
-    pthread_create(&t_ref, NULL, thread_reference, &data);
-    pthread_create(&t_log, NULL, thread_logger, &data);
+    pthread_t threads[7];
+    void *(*thread_functions[7])(void *) = {
+        thread_robot, thread_linearization, thread_control,
+        thread_ref_model_x, thread_ref_model_y, thread_reference,
+        thread_logger
+    };
+    int threads_created = 0;
+    for (int i = 0; i < 7; i++) {
+        int error = pthread_create(&threads[i], NULL, thread_functions[i], &data);
+        if (error != 0) {
+            fprintf(stderr, "Erro ao criar thread %d: %s\n", i, strerror(error));
+            data.running = 0;
+            for (int j = 0; j < threads_created; j++) {
+                pthread_join(threads[j], NULL);
+            }
+            pthread_mutex_destroy(&data.lock);
+            return EXIT_FAILURE;
+        }
+        threads_created++;
+    }
 
     printf("Simulacao em tempo real iniciada por 20 segundos...\n");
 
     // Aguardando término
-    pthread_join(t_log, NULL);
-    pthread_join(t_robot, NULL);
-    pthread_join(t_lin, NULL);
-    pthread_join(t_ctrl, NULL);
-    pthread_join(t_mx, NULL);
-    pthread_join(t_my, NULL);
-    pthread_join(t_ref, NULL);
+    for (int i = 0; i < threads_created; i++) {
+        pthread_join(threads[i], NULL);
+    }
 
-    // 4. Salvando Dados para gerar gráficos no Python/MATLAB/Excel
+    // 4. Salvando relatorio, estatisticas e dados para os graficos
     FILE *fp = fopen(output_path, "w");
-    if (fp) {
-        fprintf(fp, "time,y1,y2,ref_x,ref_y,ymx,ymy\n");
-        for (int i = 0; i < data.log_count; i++) {
-            fprintf(fp, "%f,%f,%f,%f,%f,%f,%f\n",
-                    data.log_time[i], data.log_y[i][0], data.log_y[i][1],
-                    data.log_ref[i][0], data.log_ref[i][1],
-                    data.log_ym[i][0], data.log_ym[i][1]);
-        }
-        fclose(fp);
-        printf("Dados salvos em '%s'.\n", output_path);
-    } else {
+    if (!fp) {
         perror("Erro ao salvar os dados");
         pthread_mutex_destroy(&data.lock);
         return EXIT_FAILURE;
     }
 
+    struct utsname kernel_info;
+    if (uname(&kernel_info) == 0) {
+        fprintf(fp, "RELATORIO DA SIMULACAO\nKernel: %s %s\n",
+                kernel_info.sysname, kernel_info.release);
+    } else {
+        fprintf(fp, "RELATORIO DA SIMULACAO\nKernel: indisponivel\n");
+    }
+    fprintf(fp, "Duracao prevista: 20 s\nAmostras registradas: %d\n\n",
+            data.log_count);
+
+    double values[MAX_SAMPLES];
+    fprintf(fp, "ESTATISTICAS DAS POSICOES E REFERENCIAS\n");
+    for (int i = 0; i < data.log_count; i++) values[i] = data.log_y[i][0];
+    write_statistics(fp, "y1 (posicao X do robo)", values, data.log_count, "m");
+    for (int i = 0; i < data.log_count; i++) values[i] = data.log_y[i][1];
+    write_statistics(fp, "y2 (posicao Y do robo)", values, data.log_count, "m");
+    for (int i = 0; i < data.log_count; i++) values[i] = data.log_ref[i][0];
+    write_statistics(fp, "ref_x", values, data.log_count, "m");
+    for (int i = 0; i < data.log_count; i++) values[i] = data.log_ref[i][1];
+    write_statistics(fp, "ref_y", values, data.log_count, "m");
+    for (int i = 0; i < data.log_count; i++) values[i] = data.log_ym[i][0];
+    write_statistics(fp, "ymx (modelo de referencia X)", values,
+                     data.log_count, "m");
+    for (int i = 0; i < data.log_count; i++) values[i] = data.log_ym[i][1];
+    write_statistics(fp, "ymy (modelo de referencia Y)", values,
+                     data.log_count, "m");
+
+    fprintf(fp, "\nESTATISTICAS DO TEMPO DE EXECUCAO DAS TAREFAS\n");
+    fprintf(fp, "Unidade dos tempos: microssegundos (us); variancia em us^2\n");
+    for (int i = 0; i < data.count_robot; i++)
+        values[i] = data.exec_times_robot[i] / 1000.0;
+    write_statistics(fp, "Tarefa robo", values, data.count_robot, "us");
+    for (int i = 0; i < data.count_lin; i++)
+        values[i] = data.exec_times_lin[i] / 1000.0;
+    write_statistics(fp, "Tarefa linearizacao", values, data.count_lin, "us");
+    for (int i = 0; i < data.count_ctrl; i++)
+        values[i] = data.exec_times_ctrl[i] / 1000.0;
+    write_statistics(fp, "Tarefa controle", values, data.count_ctrl, "us");
+    for (int i = 0; i < data.count_ref; i++)
+        values[i] = data.exec_times_ref[i] / 1000.0;
+    write_statistics(fp, "Tarefa referencia", values, data.count_ref, "us");
+    for (int i = 0; i < data.count_log; i++)
+        values[i] = data.exec_times_log[i] / 1000.0;
+    write_statistics(fp, "Tarefa logger", values, data.count_log, "us");
+
+    fprintf(fp, "\n[DADOS_DA_SIMULACAO]\n");
+    fprintf(fp, "time_s;y1_m;y2_m;ref_x_m;ref_y_m;ymx_m;ymy_m\n");
+    for (int i = 0; i < data.log_count; i++) {
+        fprintf(fp, "%.6f;%.9f;%.9f;%.9f;%.9f;%.9f;%.9f\n",
+                data.log_time[i], data.log_y[i][0], data.log_y[i][1],
+                data.log_ref[i][0], data.log_ref[i][1],
+                data.log_ym[i][0], data.log_ym[i][1]);
+    }
+    fclose(fp);
+    printf("Relatorio salvo em '%s'.\n", output_path);
+
     printf("\nSimulacao concluida.\n");
-    
-    // 5. Cálculo de Estatísticas (Jitter e Tempos)
-    // (O código em Python/C pode ser estendido para calcular as variâncias aqui.
-    // Por questões de brevidade, os dados brutos estão nos arrays).
     
     pthread_mutex_destroy(&data.lock);
     return 0;

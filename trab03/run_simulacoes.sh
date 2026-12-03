@@ -29,7 +29,7 @@ cleanup() {
 trap cleanup EXIT INT TERM
 
 for carga in sem_carga com_carga; do
-    arquivo="dados_simulacao_kernel_${kernel}_${carga}.csv"
+    arquivo="dados_simulacao_kernel_${kernel}_${carga}.txt"
     echo "Executando: kernel=$kernel, carga=$carga"
 
     if [[ "$carga" == "com_carga" ]]; then

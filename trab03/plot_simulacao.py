@@ -1,66 +1,93 @@
 import pandas as pd
 import matplotlib.pyplot as plt
-import numpy as np
-import sys
 import os
 import argparse
+import re
+from pathlib import Path
+from io import StringIO
+
+
+DATA_MARKER = "[DADOS_DA_SIMULACAO]"
+CONFIG_FILENAME_PATTERN = re.compile(
+    r"dados_simulacao_kernel_(normal|rtos)_(sem_carga|com_carga)\.txt"
+)
+TASK_STATS_PATTERN = re.compile(
+    r"^Tarefa (.+): n=(\d+), media=([\d.eE+-]+) us, "
+    r"variancia=([\d.eE+-]+) us\^2, desvio_padrao=([\d.eE+-]+) us, "
+    r"minimo=([\d.eE+-]+) us, maximo=([\d.eE+-]+) us$"
+)
 
 def load_data(filepath):
-    """
-    Carrega os dados do arquivo CSV ou TXT.
-    Lida com diferentes separadores (vírgula, ponto e vírgula, espaço/tab).
-    """
     if not os.path.exists(filepath):
-        print(f"Erro: O arquivo '{filepath}' não foi encontrado.")
-        sys.exit(1)
+        raise FileNotFoundError(f"Arquivo '{filepath}' não encontrado.")
 
-    print(f"Carregando dados de: {filepath}")
-    
-    try:
-        # Tenta ler como CSV padrão (vírgula)
-        df = pd.read_csv(filepath)
-    except Exception:
-        try:
-            # Tenta ler como TXT separado por espaços/tabs
-            df = pd.read_csv(filepath, sep=r'\s+')
-        except Exception as e:
-            print(f"Erro ao ler o arquivo: {e}")
-            sys.exit(1)
+    with open(filepath, "r", encoding="utf-8") as report_file:
+        report = report_file.read()
+    if DATA_MARKER not in report:
+        raise ValueError(f"O arquivo '{filepath}' nao contem a secao {DATA_MARKER}.")
 
-    # Se o arquivo não tiver cabeçalho, atribui nomes padrão baseados na saída do C
-    if df.columns[0].startswith('Unnamed') or len(df.columns) == 7 and not 'time' in df.columns:
-        print("Aviso: Cabeçalho não detectado. Atribuindo nomes padrão.")
-        if len(df.columns) == 7:
-            df.columns = ['time', 'y1', 'y2', 'ref_x', 'ref_y', 'ymx', 'ymy']
-        else:
-            print("Erro: O número de colunas não corresponde ao esperado (7).")
-            sys.exit(1)
-
-    # Remove linhas com valores nulos (NaN)
-    df = df.dropna()
-    
+    table = report.split(DATA_MARKER, 1)[1].strip()
+    df = pd.read_csv(StringIO(table), sep=";")
+    df = df.rename(columns={
+        "time_s": "time",
+        "y1_m": "y1",
+        "y2_m": "y2",
+        "ref_x_m": "ref_x",
+        "ref_y_m": "ref_y",
+        "ymx_m": "ymx",
+        "ymy_m": "ymy",
+    })
+    required = {"time", "y1", "y2", "ref_x", "ref_y", "ymx", "ymy"}
+    missing = required.difference(df.columns)
+    if missing:
+        raise ValueError(f"Colunas ausentes no relatorio: {', '.join(sorted(missing))}")
+    ordered_columns = ["time", "y1", "y2", "ref_x", "ref_y", "ymx", "ymy"]
+    df = df[ordered_columns].apply(pd.to_numeric, errors="coerce").dropna()
+    if df.empty:
+        raise ValueError("A secao de dados do relatorio nao possui amostras validas.")
     return df
 
-def plot_trajectory(df):
+
+def load_task_statistics(filepath):
+    with open(filepath, "r", encoding="utf-8") as report_file:
+        lines = report_file.readlines()
+
+    statistics = []
+    for line in lines:
+        match = TASK_STATS_PATTERN.match(line.strip())
+        if match:
+            name, count, mean, variance, stddev, minimum, maximum = match.groups()
+            statistics.append({
+                "task": name,
+                "count": int(count),
+                "mean": float(mean),
+                "variance": float(variance),
+                "stddev": float(stddev),
+                "min": float(minimum),
+                "max": float(maximum),
+            })
+    return statistics
+
+def plot_trajectory(df, title_suffix=""):
     """
     Gera o gráfico 2D da trajetória (X vs Y) - Item 5 do roteiro.
     """
     plt.figure(figsize=(8, 8))
     
     # Plotando a referência
-    plt.plot(df['ref_x'], df['ref_y'], 'r--', linewidth=1.5, label='Referência (\(x_{ref}, y_{ref}\))')
+    plt.plot(df['ref_x'], df['ref_y'], 'r--', linewidth=1.5, label='Referencia (x_ref, y_ref)')
     
     # Plotando o modelo de referência (opcional, para ver a dinâmica do filtro)
     if 'ymx' in df.columns and 'ymy' in df.columns:
-        plt.plot(df['ymx'], df['ymy'], 'g:', linewidth=1.5, label='Modelo de Ref (\(y_{mx}, y_{my}\))')
+        plt.plot(df['ymx'], df['ymy'], 'g:', linewidth=1.5, label='Modelo de referencia (ymx, ymy)')
     
     # Plotando a trajetória real do robô (frente do robô)
-    plt.plot(df['y1'], df['y2'], 'b-', linewidth=1.5, label='Trajetória Robô (\(y_1, y_2\))')
+    plt.plot(df['y1'], df['y2'], 'b-', linewidth=1.5, label='Trajetoria do robo (y1, y2)')
     
     # Marcando o ponto inicial
     plt.plot(df['y1'].iloc[0], df['y2'].iloc[0], 'ko', label='Início')
 
-    plt.title('Trajetória no Plano XY')
+    plt.title(f'Trajetória no Plano XY{title_suffix}')
     plt.xlabel('Posição X (m)')
     plt.ylabel('Posição Y (m)')
     plt.legend()
@@ -69,34 +96,56 @@ def plot_trajectory(df):
     plt.tight_layout()
     plt.show()
 
-def plot_time_series(df):
+def plot_time_series(df, title_suffix=""):
     """
     Gera gráficos de série temporal (X vs Tempo e Y vs Tempo) para avaliar convergência.
     """
     fig, (ax1, ax2) = plt.subplots(2, 1, figsize=(10, 8), sharex=True)
 
     # Subplot 1: Eixo X
-    ax1.plot(df['time'], df['ref_x'], 'r--', label='\(x_{ref}\)')
+    ax1.plot(df['time'], df['ref_x'], 'r--', label='x_ref')
     if 'ymx' in df.columns:
-        ax1.plot(df['time'], df['ymx'], 'g:', label='\(y_{mx}\)')
-    ax1.plot(df['time'], df['y1'], 'b-', label='\(y_1\) (Robô)')
+        ax1.plot(df['time'], df['ymx'], 'g:', label='ymx')
+    ax1.plot(df['time'], df['y1'], 'b-', label='y1 (robo)')
     ax1.set_ylabel('Posição X (m)')
-    ax1.set_title('Posições no Eixo X ao longo do tempo')
+    ax1.set_title(f'Posições no Eixo X ao longo do tempo{title_suffix}')
     ax1.legend()
     ax1.grid(True)
 
     # Subplot 2: Eixo Y
-    ax2.plot(df['time'], df['ref_y'], 'r--', label='\(y_{ref}\)')
+    ax2.plot(df['time'], df['ref_y'], 'r--', label='y_ref')
     if 'ymy' in df.columns:
-        ax2.plot(df['time'], df['ymy'], 'g:', label='\(y_{my}\)')
-    ax2.plot(df['time'], df['y2'], 'b-', label='\(y_2\) (Robô)')
+        ax2.plot(df['time'], df['ymy'], 'g:', label='ymy')
+    ax2.plot(df['time'], df['y2'], 'b-', label='y2 (robo)')
     ax2.set_xlabel('Tempo (s)')
     ax2.set_ylabel('Posição Y (m)')
-    ax2.set_title('Posições no Eixo Y ao longo do tempo')
+    ax2.set_title(f'Posições no Eixo Y ao longo do tempo{title_suffix}')
     ax2.legend()
     ax2.grid(True)
 
     plt.tight_layout()
+    plt.show()
+
+
+def plot_execution_statistics(statistics, title_suffix=""):
+    if not statistics:
+        return
+
+    names = [item["task"] for item in statistics]
+    means = [item["mean"] for item in statistics]
+    lower = [item["mean"] - item["min"] for item in statistics]
+    upper = [item["max"] - item["mean"] for item in statistics]
+
+    fig, ax = plt.subplots(figsize=(9, 5))
+    ax.errorbar(names, means, yerr=[lower, upper], fmt="o", capsize=5,
+                color="tab:blue", ecolor="tab:gray")
+    ax.set_ylabel("Tempo de execucao (us)")
+    ax.set_title(
+        f"Tempo medio de execucao por tarefa (barras: minimo a maximo){title_suffix}"
+    )
+    ax.grid(True, axis="y", alpha=0.35)
+    ax.tick_params(axis="x", rotation=20)
+    fig.tight_layout()
     plt.show()
 
 def plot_errors(df):
@@ -109,8 +158,8 @@ def plot_errors(df):
         error_y = df['ref_y'] - df['y2']
         
         plt.figure(figsize=(10, 5))
-        plt.plot(df['time'], error_x, 'b-', label='Erro X (\(x_{ref} - y_1\))')
-        plt.plot(df['time'], error_y, 'r-', label='Erro Y (\(y_{ref} - y_2\))')
+        plt.plot(df['time'], error_x, 'b-', label='Erro X (x_ref - y1)')
+        plt.plot(df['time'], error_y, 'r-', label='Erro Y (y_ref - y2)')
         plt.title('Erro de Rastreamento')
         plt.xlabel('Tempo (s)')
         plt.ylabel('Erro (m)')
@@ -120,26 +169,43 @@ def plot_errors(df):
         plt.show()
 
 def main():
-    parser = argparse.ArgumentParser(description="Visualizador de dados de simulação do robô.")
-    parser.add_argument("filepath", nargs='?', default="dados_simulacao.csv", 
-                        help="Caminho para o arquivo .csv ou .txt (padrão: dados_simulacao.csv)")
-    
+    parser = argparse.ArgumentParser(description="Graficos do relatorio TXT da simulacao.")
+    parser.add_argument("filepaths", nargs="*",
+                        help="Um ou mais relatorios TXT; sem argumentos busca as quatro configuracoes")
+
     args = parser.parse_args()
+    report_dir = Path(__file__).resolve().parent
+    if args.filepaths:
+        filepaths = [Path(filepath) for filepath in args.filepaths]
+    else:
+        filepaths = sorted(
+            path for path in report_dir.glob("dados_simulacao_kernel_*.txt")
+            if CONFIG_FILENAME_PATTERN.fullmatch(path.name)
+        )
+        if not filepaths:
+            expected = "dados_simulacao_kernel_{normal|rtos}_{sem_carga|com_carga}.txt"
+            raise FileNotFoundError(
+                f"Nenhum relatorio encontrado em {report_dir}. "
+                f"Esperado um arquivo como {expected}."
+            )
 
-    # Carregar dados
-    df = load_data(args.filepath)
+    for filepath in filepaths:
+        df = load_data(filepath)
+        task_statistics = load_task_statistics(filepath)
+        match = CONFIG_FILENAME_PATTERN.fullmatch(filepath.name)
+        title_suffix = f" - {match.group(1)}, {match.group(2)}" if match else f" - {filepath.stem}"
 
-    # Exibir as primeiras linhas no console para debug
-    print("\nPrimeiras 5 linhas dos dados carregados:")
-    print(df.head())
+        print(f"\nRelatorio: {filepath}")
+        print("Primeiras 5 amostras:")
+        print(df.head())
+        if task_statistics:
+            print("\nEstatisticas de execucao (microsegundos):")
+            print(pd.DataFrame(task_statistics).to_string(index=False))
 
-    # Gerar gráficos
-    print("\nGerando gráficos...")
-    plot_trajectory(df)
-    plot_time_series(df)
-    
-    # Descomente a linha abaixo se quiser ver o gráfico de erro
-    # plot_errors(df)
+        print("\nGerando graficos...")
+        plot_trajectory(df, title_suffix)
+        plot_time_series(df, title_suffix)
+        plot_execution_statistics(task_statistics, title_suffix)
 
 if __name__ == "__main__":
     main()
