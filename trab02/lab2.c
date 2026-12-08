@@ -4,11 +4,13 @@
 #include <math.h>
 #include <time.h>
 #include <unistd.h>
+#include <string.h>
 
 #define D 0.30
 #define SIM_HORIZON 20.0
 #define PI 3.14159265358979323846
 #define MAX_LOGS 2500
+#define MAX_JITTER_LOGS 3000
 
 /* Os únicos dados trocados pelas duas threads são u e y. */
 double u_shared[2] = {0.0, 0.0};
@@ -16,6 +18,7 @@ double y_shared[3] = {0.0, 0.0, 0.0};
 
 pthread_mutex_t mtx_u = PTHREAD_MUTEX_INITIALIZER;
 pthread_mutex_t mtx_y = PTHREAD_MUTEX_INITIALIZER;
+pthread_mutex_t mtx_jitter = PTHREAD_MUTEX_INITIALIZER;
 
 volatile int sim_running = 1;
 struct timespec start_time;
@@ -26,8 +29,41 @@ typedef struct {
     double y[3];
 } LogRecord;
 
+typedef struct {
+    double t;
+    int task;
+    double jitter_us;
+} JitterRecord;
+
 LogRecord logs[MAX_LOGS];
 int log_count = 0;
+JitterRecord jitter_logs[MAX_JITTER_LOGS];
+int jitter_log_count = 0;
+
+double get_elapsed_time(void);
+
+long long timespec_difference_ns(const struct timespec *later,
+                                 const struct timespec *earlier) {
+    return (later->tv_sec - earlier->tv_sec) * 1000000000LL +
+           (later->tv_nsec - earlier->tv_nsec);
+}
+
+void record_jitter(int task, const struct timespec *expected) {
+    struct timespec actual;
+    clock_gettime(CLOCK_MONOTONIC, &actual);
+    long long delay_ns = timespec_difference_ns(&actual, expected);
+    if (delay_ns < 0)
+        delay_ns = 0;
+
+    pthread_mutex_lock(&mtx_jitter);
+    if (jitter_log_count < MAX_JITTER_LOGS) {
+        jitter_logs[jitter_log_count].t = get_elapsed_time();
+        jitter_logs[jitter_log_count].task = task;
+        jitter_logs[jitter_log_count].jitter_us = delay_ns / 1000.0;
+        jitter_log_count++;
+    }
+    pthread_mutex_unlock(&mtx_jitter);
+}
 
 void add_ms(struct timespec *ts, long ms) {
     ts->tv_nsec += ms * 1000000L;
@@ -49,6 +85,7 @@ void *thread1_func(void *arg) {
     clock_gettime(CLOCK_MONOTONIC, &next_wakeup);
 
     while (sim_running) {
+        record_jitter(1, &next_wakeup);
         double t = get_elapsed_time();
         if (t > SIM_HORIZON) {
             sim_running = 0;
@@ -103,11 +140,12 @@ void *thread2_func(void *arg) {
 
     while (sim_running) {
         double current_time = get_elapsed_time();
-        double dt = current_time - last_time;
-        last_time = current_time;
-
         if (current_time > SIM_HORIZON)
             break;
+
+        record_jitter(2, &next_wakeup);
+        double dt = current_time - last_time;
+        last_time = current_time;
 
         double u_local[2];
         pthread_mutex_lock(&mtx_u);
@@ -180,8 +218,34 @@ int main(int argc, char *argv[]) {
     }
     fclose(fp);
 
+    size_t jitter_path_size = strlen(output_path) + sizeof(".jitter.tsv");
+    char *jitter_path = malloc(jitter_path_size);
+    if (!jitter_path) {
+        perror("Erro ao alocar o caminho do arquivo de jitter");
+        return EXIT_FAILURE;
+    }
+    snprintf(jitter_path, jitter_path_size, "%s.jitter.tsv", output_path);
+
+    FILE *jitter_fp = fopen(jitter_path, "w");
+    if (!jitter_fp) {
+        perror("Erro ao criar o ficheiro de jitter");
+        free(jitter_path);
+        return EXIT_FAILURE;
+    }
+    fprintf(jitter_fp, "t\ttask\tjitter_us\n");
+    for (int i = 0; i < jitter_log_count; i++) {
+        fprintf(jitter_fp, "%.6f\tthread%d\t%.3f\n",
+                jitter_logs[i].t,
+                jitter_logs[i].task,
+                jitter_logs[i].jitter_us);
+    }
+    fclose(jitter_fp);
+
     pthread_mutex_destroy(&mtx_u);
     pthread_mutex_destroy(&mtx_y);
+    pthread_mutex_destroy(&mtx_jitter);
     printf("Simulação concluída. Dados gravados em '%s'.\n", output_path);
+    printf("Amostras de jitter gravadas em '%s'.\n", jitter_path);
+    free(jitter_path);
     return EXIT_SUCCESS;
 }

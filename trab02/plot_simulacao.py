@@ -2,6 +2,7 @@
 
 import argparse
 import csv
+import statistics
 from pathlib import Path
 
 import matplotlib.pyplot as plt
@@ -29,6 +30,52 @@ def load_data(filepath):
         raise ValueError(f"O arquivo '{filepath}' não possui dados.")
 
     return times, u1, u2, y1, y2, y3
+
+
+def load_jitter(filepath):
+    samples = {"thread1": ([], []), "thread2": ([], [])}
+    with filepath.open("r", encoding="utf-8") as report:
+        reader = csv.DictReader(report, delimiter="\t")
+        for row in reader:
+            task = row["task"]
+            if task in samples:
+                samples[task][0].append(float(row["t"]))
+                samples[task][1].append(float(row["jitter_us"]))
+
+    if not any(values for _, values in samples.values()):
+        raise ValueError(f"O arquivo '{filepath}' não possui amostras de jitter.")
+    return samples
+
+
+def plot_jitter_comparison(unloaded_path, loaded_path, output_dir):
+    conditions = [
+        ("Sem carga", load_jitter(unloaded_path.with_suffix(unloaded_path.suffix + ".jitter.tsv")), "tab:blue"),
+        ("Com carga", load_jitter(loaded_path.with_suffix(loaded_path.suffix + ".jitter.tsv")), "tab:orange"),
+    ]
+    output_dir.mkdir(parents=True, exist_ok=True)
+    fig, axes = plt.subplots(2, 1, figsize=(10, 8), sharex=True)
+
+    for axis, task in zip(axes, ("thread1", "thread2")):
+        for condition, samples, color in conditions:
+            times, jitter = samples[task]
+            axis.plot(times, jitter, linewidth=0.9, color=color, label=condition)
+            if jitter:
+                print(
+                    f"{condition}, {task}: média={statistics.mean(jitter):.2f} us, "
+                    f"desvio padrão={statistics.pstdev(jitter):.2f} us, "
+                    f"máximo={max(jitter):.2f} us, amostras={len(jitter)}"
+                )
+        axis.set_ylabel("Atraso (us)")
+        axis.set_title(f"Jitter de ativação: {task}")
+        axis.grid(True, alpha=0.3)
+        axis.legend()
+
+    axes[-1].set_xlabel("Tempo (s)")
+    fig.suptitle("Comparação do jitter com e sem carga")
+    fig.tight_layout()
+    jitter_path = output_dir / "comparacao_jitter.png"
+    fig.savefig(jitter_path, dpi=150)
+    print(f"Gráfico comparativo de jitter salvo em '{jitter_path}'.")
 
 
 def plot_results(data, output_dir, show):
@@ -99,6 +146,7 @@ def main():
     parser = argparse.ArgumentParser(description="Plota os dados da simulação de duas threads.")
     parser.add_argument("input", nargs="?", default="dados_simulacao.txt",
                         help="Arquivo ASCII gerado pela simulação")
+    parser.add_argument("--compare", help="Relatório da simulação com carga para comparação de jitter")
     parser.add_argument("--output-dir", default="graficos",
                         help="Diretório dos gráficos PNG")
     parser.add_argument("--show", action="store_true",
@@ -110,6 +158,11 @@ def main():
         raise SystemExit(f"Arquivo não encontrado: {filepath}")
 
     plot_results(load_data(filepath), Path(args.output_dir), args.show)
+    if args.compare:
+        compare_path = Path(args.compare)
+        if not compare_path.is_file():
+            raise SystemExit(f"Arquivo não encontrado: {compare_path}")
+        plot_jitter_comparison(filepath, compare_path, Path(args.output_dir))
 
 
 if __name__ == "__main__":

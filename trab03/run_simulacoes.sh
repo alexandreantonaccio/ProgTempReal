@@ -33,7 +33,7 @@ for carga in sem_carga com_carga; do
     echo "Executando: kernel=$kernel, carga=$carga"
 
     if [[ "$carga" == "com_carga" ]]; then
-        stress-ng --cpu 0 --timeout 60s --quiet >/dev/null 2>&1 &
+        stress-ng --cpu 0 --cpu-method all --cpu-load 100 --timeout 60s --quiet >/dev/null 2>&1 &
         stress_pid=$!
     fi
 

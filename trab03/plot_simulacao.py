@@ -42,6 +42,8 @@ def load_data(filepath):
     if missing:
         raise ValueError(f"Colunas ausentes no relatorio: {', '.join(sorted(missing))}")
     ordered_columns = ["time", "y1", "y2", "ref_x", "ref_y", "ymx", "ymy"]
+    if "jitter_robo_us" in df.columns:
+        ordered_columns.append("jitter_robo_us")
     df = df[ordered_columns].apply(pd.to_numeric, errors="coerce").dropna()
     if df.empty:
         raise ValueError("A secao de dados do relatorio nao possui amostras validas.")
@@ -168,6 +170,23 @@ def plot_errors(df):
         plt.tight_layout()
         plt.show()
 
+def plot_activation_jitter(df, title_suffix=""):
+    if "jitter_robo_us" not in df.columns:
+        return
+
+    fig, ax = plt.subplots(figsize=(10, 4))
+    ax.plot(df["time"], df["jitter_robo_us"], linewidth=0.8,
+            color="tab:red", label="Jitter da tarefa robo")
+    ax.axhline(df["jitter_robo_us"].mean(), linestyle="--", linewidth=1,
+               color="tab:orange", label="Media")
+    ax.set_xlabel("Tempo (s)")
+    ax.set_ylabel("Atraso de ativacao (us)")
+    ax.set_title(f"Jitter durante a execucao{title_suffix}")
+    ax.grid(True, alpha=0.35)
+    ax.legend()
+    fig.tight_layout()
+    plt.show()
+
 def main():
     parser = argparse.ArgumentParser(description="Graficos do relatorio TXT da simulacao.")
     parser.add_argument("filepaths", nargs="*",
@@ -196,16 +215,15 @@ def main():
         title_suffix = f" - {match.group(1)}, {match.group(2)}" if match else f" - {filepath.stem}"
 
         print(f"\nRelatorio: {filepath}")
-        print("Primeiras 5 amostras:")
-        print(df.head())
         if task_statistics:
-            print("\nEstatisticas de execucao (microsegundos):")
+            print("Estatisticas de execucao (microsegundos):")
             print(pd.DataFrame(task_statistics).to_string(index=False))
 
         print("\nGerando graficos...")
         plot_trajectory(df, title_suffix)
         plot_time_series(df, title_suffix)
         plot_execution_statistics(task_statistics, title_suffix)
+        plot_activation_jitter(df, title_suffix)
 
 if __name__ == "__main__":
     main()
