@@ -5,6 +5,9 @@ import argparse
 import re
 from pathlib import Path
 from io import StringIO
+import matplotlib
+
+matplotlib.use("Agg") # Configura o Matplotlib para modo headless
 
 
 DATA_MARKER = "[DADOS_DA_SIMULACAO]"
@@ -44,6 +47,8 @@ def load_data(filepath):
     ordered_columns = ["time", "y1", "y2", "ref_x", "ref_y", "ymx", "ymy"]
     if "jitter_robo_us" in df.columns:
         ordered_columns.append("jitter_robo_us")
+    if "jitter_robo_classico_us" in df.columns:
+        ordered_columns.append("jitter_robo_classico_us")
     df = df[ordered_columns].apply(pd.to_numeric, errors="coerce").dropna()
     if df.empty:
         raise ValueError("A secao de dados do relatorio nao possui amostras validas.")
@@ -70,7 +75,7 @@ def load_task_statistics(filepath):
             })
     return statistics
 
-def plot_trajectory(df, title_suffix=""):
+def plot_trajectory(df, title_suffix="", graph_dir=None, output_stem="simulacao"):
     """
     Gera o gráfico 2D da trajetória (X vs Y) - Item 5 do roteiro.
     """
@@ -96,9 +101,14 @@ def plot_trajectory(df, title_suffix=""):
     plt.grid(True, linestyle='--', alpha=0.7)
     plt.axis('equal') # Garante que a escala X e Y sejam iguais para não distorcer a trajetória
     plt.tight_layout()
-    plt.show()
+    
+    fig = plt.gcf()
+    if graph_dir is not None:
+        save_figure(fig, graph_dir, f"{output_stem}_trajetoria_xy.png")
+    else:
+        plt.close(fig)
 
-def plot_time_series(df, title_suffix=""):
+def plot_time_series(df, title_suffix="", graph_dir=None, output_stem="simulacao"):
     """
     Gera gráficos de série temporal (X vs Tempo e Y vs Tempo) para avaliar convergência.
     """
@@ -126,10 +136,13 @@ def plot_time_series(df, title_suffix=""):
     ax2.grid(True)
 
     plt.tight_layout()
-    plt.show()
+    if graph_dir is not None:
+        save_figure(fig, graph_dir, f"{output_stem}_series_temporais.png")
+    else:
+        plt.close(fig)
 
 
-def plot_execution_statistics(statistics, title_suffix=""):
+def plot_execution_statistics(statistics, title_suffix="", graph_dir=None, output_stem="simulacao"):
     if not statistics:
         return
 
@@ -148,9 +161,12 @@ def plot_execution_statistics(statistics, title_suffix=""):
     ax.grid(True, axis="y", alpha=0.35)
     ax.tick_params(axis="x", rotation=20)
     fig.tight_layout()
-    plt.show()
+    if graph_dir is not None:
+        save_figure(fig, graph_dir, f"{output_stem}_estatisticas_execucao.png")
+    else:
+        plt.close(fig)
 
-def plot_errors(df):
+def plot_errors(df, graph_dir=None, output_stem="simulacao"):
     """
     Opcional: Gráfico do erro de rastreamento (y - ref).
     Útil para o relatório.
@@ -168,32 +184,54 @@ def plot_errors(df):
         plt.legend()
         plt.grid(True)
         plt.tight_layout()
-        plt.show()
 
-def plot_activation_jitter(df, title_suffix=""):
+        fig = plt.gcf()
+        if graph_dir is not None:
+            save_figure(fig, graph_dir, f"{output_stem}_erro_rastreamento.png")
+        else:
+            plt.close(fig)
+
+def plot_activation_jitter(df, title_suffix="", graph_dir=None, output_stem="simulacao"):
     if "jitter_robo_us" not in df.columns:
         return
 
     fig, ax = plt.subplots(figsize=(10, 4))
     ax.plot(df["time"], df["jitter_robo_us"], linewidth=0.8,
-            color="tab:red", label="Jitter da tarefa robo")
+            color="tab:red", label="Atraso absoluto de ativacao")
+
+    if "jitter_robo_classico_us" in df.columns:
+        ax.plot(df["time"], df["jitter_robo_classico_us"], linewidth=0.8,
+                color="tab:purple", label="Jitter classico")
+
     ax.axhline(df["jitter_robo_us"].mean(), linestyle="--", linewidth=1,
-               color="tab:orange", label="Media")
+               color="tab:orange", label="Media do atraso")
     ax.set_xlabel("Tempo (s)")
-    ax.set_ylabel("Atraso de ativacao (us)")
-    ax.set_title(f"Jitter durante a execucao{title_suffix}")
+    ax.set_ylabel("Tempo (us)")
+    ax.set_title(f"Atraso e jitter durante a execucao{title_suffix}")
     ax.grid(True, alpha=0.35)
     ax.legend()
     fig.tight_layout()
-    plt.show()
+    if graph_dir is not None:
+        save_figure(fig, graph_dir, f"{output_stem}_jitter_ativacao.png")
+    else:
+        plt.close(fig)
+
+def save_figure(fig, graph_dir, filename):
+    graph_dir.mkdir(parents=True, exist_ok=True)
+    fig.savefig(graph_dir / filename, dpi=150, bbox_inches="tight")
+    plt.close(fig)
 
 def main():
     parser = argparse.ArgumentParser(description="Graficos do relatorio TXT da simulacao.")
     parser.add_argument("filepaths", nargs="*",
                         help="Um ou mais relatorios TXT; sem argumentos busca as quatro configuracoes")
+    parser.add_argument("--graph-dir", default=None,
+                        help="Diretorio para salvar os graficos PNG")
 
     args = parser.parse_args()
     report_dir = Path(__file__).resolve().parent
+    graph_dir = Path(args.graph_dir) if args.graph_dir else report_dir / "graficos"
+
     if args.filepaths:
         filepaths = [Path(filepath) for filepath in args.filepaths]
     else:
@@ -220,10 +258,12 @@ def main():
             print(pd.DataFrame(task_statistics).to_string(index=False))
 
         print("\nGerando graficos...")
-        plot_trajectory(df, title_suffix)
-        plot_time_series(df, title_suffix)
-        plot_execution_statistics(task_statistics, title_suffix)
-        plot_activation_jitter(df, title_suffix)
+        output_stem = filepath.stem
+        plot_trajectory(df, title_suffix, graph_dir, output_stem)
+        plot_time_series(df, title_suffix, graph_dir, output_stem)
+        plot_execution_statistics(task_statistics, title_suffix, graph_dir, output_stem)
+        plot_activation_jitter(df, title_suffix, graph_dir, output_stem)
+        print(f"Graficos salvos em: {graph_dir}")
 
 if __name__ == "__main__":
     main()

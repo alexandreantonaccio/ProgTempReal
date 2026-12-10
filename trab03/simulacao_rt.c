@@ -74,6 +74,13 @@ typedef struct {
     long long activation_mod_y[MAX_STATS];
     long long activation_ref[MAX_STATS];
     long long activation_log[MAX_STATS];
+    long long classic_jitter_robot[MAX_STATS];
+    long long classic_jitter_lin[MAX_STATS];
+    long long classic_jitter_ctrl[MAX_STATS];
+    long long classic_jitter_mod_x[MAX_STATS];
+    long long classic_jitter_mod_y[MAX_STATS];
+    long long classic_jitter_ref[MAX_STATS];
+    long long classic_jitter_log[MAX_STATS];
     int activation_count_robot;
     int activation_count_lin;
     int activation_count_ctrl;
@@ -146,6 +153,19 @@ long long measure_activation_delay(const struct timespec *expected) {
     clock_gettime(CLOCK_MONOTONIC, &actual);
     long long delay = timespec_difference_ns(&actual, expected);
     return delay > 0 ? delay : 0;
+}
+
+void calculate_classic_activation_jitter(const long long *activation_delays,
+                                         int count,
+                                         long long *classic_jitter) {
+    if (count <= 0) return;
+
+    // Não existe ativação anterior para comparar na primeira amostra.
+    classic_jitter[0] = 0;
+    for (int i = 1; i < count; i++) {
+        long long difference = activation_delays[i] - activation_delays[i - 1];
+        classic_jitter[i] = llabs(difference);
+    }
 }
 
 // ==========================================
@@ -418,6 +438,21 @@ int main(int argc, char *argv[]) {
         pthread_join(threads[i], NULL);
     }
 
+    calculate_classic_activation_jitter(data.activation_robot,
+        data.activation_count_robot, data.classic_jitter_robot);
+    calculate_classic_activation_jitter(data.activation_lin,
+        data.activation_count_lin, data.classic_jitter_lin);
+    calculate_classic_activation_jitter(data.activation_ctrl,
+        data.activation_count_ctrl, data.classic_jitter_ctrl);
+    calculate_classic_activation_jitter(data.activation_mod_x,
+        data.activation_count_mod_x, data.classic_jitter_mod_x);
+    calculate_classic_activation_jitter(data.activation_mod_y,
+        data.activation_count_mod_y, data.classic_jitter_mod_y);
+    calculate_classic_activation_jitter(data.activation_ref,
+        data.activation_count_ref, data.classic_jitter_ref);
+    calculate_classic_activation_jitter(data.activation_log,
+        data.activation_count_log, data.classic_jitter_log);
+
     // 4. Salvando relatorio, estatisticas e dados para os graficos
     FILE *fp = fopen(output_path, "w");
     if (!fp) {
@@ -509,6 +544,44 @@ int main(int argc, char *argv[]) {
     write_statistics(fp, "Ativacao tarefa logger (janela 10 ms)", values,
                      data.activation_count_log, "us");
 
+    fprintf(fp, "\nESTATISTICAS DO JITTER CLASSICO DAS ATIVACOES\n");
+    fprintf(fp, "Definicao: |atraso_atual - atraso_anterior|; unidade: microssegundos (us)\n");
+
+    for (int i = 0; i < data.activation_count_robot; i++)
+        values[i] = data.classic_jitter_robot[i] / 1000.0;
+    write_statistics(fp, "Jitter classico tarefa robo (janela 10 ms)", values,
+                     data.activation_count_robot, "us");
+
+    for (int i = 0; i < data.activation_count_lin; i++)
+        values[i] = data.classic_jitter_lin[i] / 1000.0;
+    write_statistics(fp, "Jitter classico tarefa linearizacao (janela 20 ms)", values,
+                     data.activation_count_lin, "us");
+
+    for (int i = 0; i < data.activation_count_ctrl; i++)
+        values[i] = data.classic_jitter_ctrl[i] / 1000.0;
+    write_statistics(fp, "Jitter classico tarefa controle (janela 30 ms)", values,
+                     data.activation_count_ctrl, "us");
+
+    for (int i = 0; i < data.activation_count_mod_x; i++)
+        values[i] = data.classic_jitter_mod_x[i] / 1000.0;
+    write_statistics(fp, "Jitter classico modelo referencia X (janela 30 ms)", values,
+                     data.activation_count_mod_x, "us");
+
+    for (int i = 0; i < data.activation_count_mod_y; i++)
+        values[i] = data.classic_jitter_mod_y[i] / 1000.0;
+    write_statistics(fp, "Jitter classico modelo referencia Y (janela 30 ms)", values,
+                     data.activation_count_mod_y, "us");
+
+    for (int i = 0; i < data.activation_count_ref; i++)
+        values[i] = data.classic_jitter_ref[i] / 1000.0;
+    write_statistics(fp, "Jitter classico tarefa referencia (janela 50 ms)", values,
+                     data.activation_count_ref, "us");
+
+    for (int i = 0; i < data.activation_count_log; i++)
+        values[i] = data.classic_jitter_log[i] / 1000.0;
+    write_statistics(fp, "Jitter classico tarefa logger (janela 10 ms)", values,
+                     data.activation_count_log, "us");
+
     fprintf(fp, "\nATIVACOES QUE EXCEDERAM A JANELA PERIODICA\n");
 
 #define WRITE_EXCEEDED(label, array, count, period_ns) do { \
@@ -540,15 +613,19 @@ int main(int argc, char *argv[]) {
 #undef WRITE_EXCEEDED
 
     fprintf(fp, "\n[DADOS_DA_SIMULACAO]\n");
-    fprintf(fp, "time_s;y1_m;y2_m;ref_x_m;ref_y_m;ymx_m;ymy_m;jitter_robo_us\n");
+    fprintf(fp, "time_s;y1_m;y2_m;ref_x_m;ref_y_m;ymx_m;ymy_m;jitter_robo_us;jitter_robo_classico_us\n");
     for (int i = 0; i < data.log_count; i++) {
         double jitter_us = i < data.activation_count_robot
             ? data.activation_robot[i] / 1000.0
             : 0.0;
-        fprintf(fp, "%.6f;%.9f;%.9f;%.9f;%.9f;%.9f;%.9f;%.6f\n",
+        double classic_jitter_us = i < data.activation_count_robot
+            ? data.classic_jitter_robot[i] / 1000.0
+            : 0.0;
+        fprintf(fp, "%.6f;%.9f;%.9f;%.9f;%.9f;%.9f;%.9f;%.6f;%.6f\n",
                 data.log_time[i], data.log_y[i][0], data.log_y[i][1],
                 data.log_ref[i][0], data.log_ref[i][1],
-                data.log_ym[i][0], data.log_ym[i][1], jitter_us);
+                data.log_ym[i][0], data.log_ym[i][1], jitter_us,
+                classic_jitter_us);
     }
     fclose(fp);
     printf("Relatorio salvo em '%s'.\n", output_path);

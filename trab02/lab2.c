@@ -49,7 +49,7 @@ long long timespec_difference_ns(const struct timespec *later,
 }
 
 void record_jitter(int task, const struct timespec *expected) {
-    struct timespec actual;
+    struct timespec actual;1
     clock_gettime(CLOCK_MONOTONIC, &actual);
     long long delay_ns = timespec_difference_ns(&actual, expected);
     if (delay_ns < 0)
